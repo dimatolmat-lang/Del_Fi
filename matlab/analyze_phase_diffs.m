@@ -43,7 +43,7 @@ function analyze_phase_diffs(overrides)
 if nargin < 1, overrides = struct(); end
 
 %% ------------------------- НАСТРОЙКИ -----------------------------------
-DataDir    = '251126';    % папка с файлами data_<time>_<f>_<fd>.bin
+DataDir    = '261126';    % папка с файлами data_<time>_<f>_<fd>.bin
                            % (можно задать полный путь)
 FileMask   = 'data_*_*.bin';% маска файлов анализа
 SNRMin     = 20;            % мин. SNR тона, дБ (ниже — файл помечается)
