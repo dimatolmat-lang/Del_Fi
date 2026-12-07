@@ -43,7 +43,7 @@ function analyze_phase_diffs(overrides)
 if nargin < 1, overrides = struct(); end
 
 %% ------------------------- НАСТРОЙКИ -----------------------------------
-DataDir    = '261126';    % папка с файлами data_<time>_<f>_<fd>.bin
+DataDir    = '071226';    % папка с файлами data_<time>_<f>_<fd>.bin
                            % (можно задать полный путь)
 FileMask   = 'data_*_*.bin';% маска файлов анализа
 SNRMin     = 20;            % мин. SNR тона, дБ (ниже — файл помечается)
@@ -89,6 +89,30 @@ if isempty(files)
 end
 fprintf('Найдено файлов: %d в %s\n', numel(files), DataDir);
 
+%% --- исключение ЛЧМ-записей (для них тональный анализ неприменим) -----------
+% Новый сигнал прибора — ЛЧМ (ЧМ пилой): полоса вместо тона. Такие записи
+% распознаются по широкой полосе и обрабатываются analyze_chirp_phase_diffs.
+toneFiles = {};
+for i = 1:numel(files)
+    [iq, hdr] = read_iq_capture(fullfile(DataDir, files{i}));
+    estCh = estimate_chirp_phase(iq, hdr.fs);
+    if strcmp(estCh.signalType, 'chirp')
+        fprintf(['[%2d/%2d] %s: ЛЧМ (полоса %+g…%+g МГц) — исключён из ', ...
+                 'тонального анализа, применяйте analyze_chirp_phase_diffs\n'], ...
+                i, numel(files), files{i}, estCh.bandMinMHz, estCh.bandMaxMHz);
+    else
+        toneFiles{end+1} = files{i}; %#ok<AGROW>
+    end
+end
+if numel(toneFiles) < numel(files)
+    fprintf('Тональных записей: %d из %d\n', numel(toneFiles), numel(files));
+end
+files = toneFiles;
+if isempty(files)
+    error('В папке %s нет тональных записей (все — ЛЧМ или шум).', DataDir);
+end
+nFilesIn = numel(files);
+
 %% --- разбор имён и расчёт ---------------------------------------------------
 nChMax = 0;
 R = struct('file', {}, 'fcMHz', {}, 'fdMHz', {}, 'snrDb', {}, ...
@@ -99,22 +123,22 @@ for i = 1:numel(files)
     fname = files{i};
     [p, fext] = fileparts(fname);
     assert(isempty(p)); %#ok<ASRTUC>  % файлы плоские
-    parts = regexp(fext, '^data_(\d+)_([+-]?\d+)_([+-]?\d+)$', 'tokens', 'once');
+    nm = parse_capture_name(fname);   % нейминг v1–v3, дробный fd (12_5)
     [iq, hdr] = read_iq_capture(fullfile(DataDir, fname));
-    if isempty(parts)
+    if ~nm.ok
         fprintf('[%2d/%2d] %s: имя не разобрано, fc=%g МГц, fd ищу по спектру\n', ...
-                i, numel(files), fname);
+                i, nFilesIn, fname, hdr.fc / 1e6);
         fdHint = [];
         fcMHz = hdr.fc / 1e6;
         fdMHz = NaN;
     else
-        fcMHz = str2double(parts{2});
-        fdMHz = str2double(parts{3});      % знак сохраняется (-5 == тон на -5 МГц)
+        fcMHz = nm.fcMHz;
+        fdMHz = nm.fdMHz;          % знак и дробная часть сохраняются
         fdHint = fdMHz * 1e6;
         % сверка с заголовком
         if abs(hdr.fc - fcMHz*1e6) > 1
             fprintf(['[%2d/%2d] %s: ВНИМАНИЕ fc в имени (%g) != заголовку (%g)\n'], ...
-                    i, numel(files), fname, fcMHz, hdr.fc/1e6);
+                    i, nFilesIn, fname, fcMHz, hdr.fc/1e6);
         end
     end
     est = estimate_tone_phase(iq, hdr.fs, 'FreqHint', fdHint, 'SNRMin', SNRMin);

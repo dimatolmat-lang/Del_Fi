@@ -8,8 +8,8 @@ DISPLAY_LEN   = 8192;
 DISPLAY_START = 1;
 
 
-DataDir     = '041226';
-FileName    = 'data_041226_1040_1050.bin';
+DataDir     = '071226';
+FileName    = 'data_071226_1000_-12_5.bin';
 % FileName    = FileName + '.bin' ;
 
 SAVE_PNG = false;
@@ -20,7 +20,7 @@ VIEW_STYLE = 'overlay';   % 'overlay' - все каналы наложены н�
                           %             когда каналы перекрываются)
 
 %% ============== ПАРАМЕТРЫ СПЕКТРОГРАММЫ ==============
-WIN_NAME    = 'hann';     % окно: 'hann' | 'hamming' | 'blackman'
+WIN_NAME    = 'hamming';     % окно: 'hann' | 'hamming' | 'blackman'
                           %       'blackmanharris' | 'flattop' | 'kaiser'
                           %       'rect'
 WIN_LEN     = 128;        % длина окна, отсчётов
@@ -36,12 +36,12 @@ SPEC_AVG         = true;  % true  - усреднение по сегментам
                           %         WIN_NAME на весь показанный участок
 
 %% ============== ПАРАМЕТРЫ КОРРЕЛЯЦИИ КАНАЛОВ ==============
-CORR_MODE        = 'sliding';  % 'xcorr'   - график взаимной корреляции
+CORR_MODE        = 'xcorr';  % 'xcorr'   - график взаимной корреляции
                              %             R(задержка) по одному окну
                              % 'sliding' - модуль коэффициента корреляции
                              %             (лаг 0) в скользящем окне,
                              %             график во времени
-CORR_WIN_LEN     = 64;      % длина окна корреляции, отсчётов: 128, 256,
+CORR_WIN_LEN     = 8192;      % длина окна корреляции, отсчётов: 128, 256,
                              % 512, ...; [] или 0 - вся длина показанного
                              % участка (DISPLAY_LEN)
 CORR_MAX_LAG     = [];       % 'xcorr': максимальная задержка на графике,
@@ -52,6 +52,15 @@ CORR_OVERLAP_PCT = 100;       % 'sliding': перекрытие соседних
 CORR_PAIRS       = [1 2;     % пары каналов, каждая строка [каналA каналB]
                     1 3;     % (до 4 пар - по числу цветов clr)
                     1 4];
+
+%% ============== ПАРАМЕТРЫ ФАЗОВОГО СПЕКТРА ==============
+PHASE_MODE        = 'IQ';   % 'I'  - только I-составляющая (0...FS/2)
+                            % 'IQ' - комплексный I+1j*Q (-FS/2...+FS/2)
+PHASE_SHOW_UNWRAP = true;   % true - развёрнутая фаза, false - в [-π, π]
+PHASE_SHOW_FIT    = true;   % показать линейный фит (оценку задержки)
+PHASE_MAX_FREQ    = [];     % |f|max для отображения, Гц; [] - весь диапазон
+
+
 %% -----------------------------------------------------------------------
 thisDir = fileparts(mfilename('fullpath'));
 if isempty(thisDir), thisDir = pwd; end
@@ -99,7 +108,7 @@ if strcmpi(VIEW_STYLE, 'stacked')
     ylabel('I (трассы смещены по вертикали)');
 else
     for ch = 1:4
-        plot(t_ms, I(ch, idx), 'LineWidth', 1.1, ...
+        plot( I(ch, idx), 'LineWidth', 1.1, ...
              'Color', clr(ch, :), 'DisplayName', sprintf('Канал %d', ch));
     end
     ylabel('I, уровень');
@@ -107,7 +116,7 @@ end
 xlabel('Время, мс');
 title(sprintf('I-составляющие 4-х каналов: отсчёты %d...%d (показано %d из %d)', ...
               dStart, dEnd, dLen, N_SAMPLES));
-xlim([t_ms(1) t_ms(end)]);
+% xlim([t_ms(1) t_ms(end)]);
 legend('Канал 1', 'Канал 2', 'Канал 3', 'Канал 4', 'Location', 'eastoutside');
 
 %% ============== СОХРАНЕНИЕ ГРАФИКА ==============
@@ -292,7 +301,7 @@ if strcmpi(CORR_MODE, 'sliding')
             a = iqCorr(CORR_PAIRS(p, 1), wIdx);
             b = iqCorr(CORR_PAIRS(p, 2), wIdx);
             Rt(p, k) = abs(sum(conj(a) .* b)) / ...
-                       sqrt(sum(abs(a).^2) * sum(abs(b).^2));
+                       sqrt(sum(real(a).^2) * sum(abs(b).^2));
         end
     end
     tWin = (dStart + (0:nWin-1) * hop + (corrLen-1)/2 - 1) / FS * 1e3;  % мс
@@ -365,6 +374,90 @@ else
     if SAVE_PNG
         print(gcf, 'xcorr_4ch.png', '-dpng', '-r150');
     end
+end
+
+%% =========== РАЗНОСТЬ ФАЗ ПО КРОСС-СПЕКТРУ МЕЖДУ КАНАЛАМИ ===========
+% ph(f) = unwrap(angle(X2(f) .* conj(X1(f))))
+% Фаза кросс-спектра = разность фаз между каналами на каждой частоте.
+% При задержке τ второго канала относительно первого:
+%       ph(f) = -2π · f · τ,   dph/df = -2πτ
+% Оценка задержки:  τ_est = -наклон / (2π).
+% τ_est < 0  =>  канал 2 опережает канал 1.
+x_phase = I(:, idx) + 1j * Q(:, idx);
+
+if strcmpi(PHASE_MODE, 'IQ')
+    fFull  = (-floor(dLen/2) : dLen-1-floor(dLen/2)).' * (FS / dLen);
+    fLabel = 'Частота, кГц';
+else
+    halfF  = floor(dLen/2) + 1;
+    fFull  = (0 : halfF-1).' * (FS / dLen);
+    fLabel = 'Частота, кГц (0...FS/2)';
+end
+if isempty(PHASE_MAX_FREQ)
+    fMask = true(numel(fFull), 1);
+else
+    fMask = abs(fFull) <= PHASE_MAX_FREQ;
+end
+
+figure('Color', 'w', 'Position', [80 80 980 460]);
+hold on; grid on; box on;
+infoLines = cell(1, nPairs);
+for p = 1:nPairs
+    ch1 = CORR_PAIRS(p, 1);
+    ch2 = CORR_PAIRS(p, 2);
+    if strcmpi(PHASE_MODE, 'IQ')
+        x1 = x_phase(ch1, :);
+        x2 = x_phase(ch2, :);
+        ph = fftshift(unwrap(angle(fft(x2) .* conj(fft(x1)))));
+        if ~PHASE_SHOW_UNWRAP
+            ph = fftshift(angle(fft(x2) .* conj(fft(x1))));
+        end
+    else
+        x1 = I(ch1, idx);
+        x2 = I(ch2, idx);
+        phFull = unwrap(angle(fft(x2) .* conj(fft(x1))));
+        if ~PHASE_SHOW_UNWRAP
+            phFull = angle(fft(x2) .* conj(fft(x1)));
+        end
+        ph = phFull(1:halfF);
+    end
+
+    plot(fFull(fMask) / 1e3, ph(fMask), 'LineWidth', 1.1, ...
+         'Color', clr(p, :), 'DisplayName', legTxt{p});
+
+    if PHASE_SHOW_FIT && sum(fMask) > 1
+        pf      = polyfit(fFull(fMask), ph(fMask), 1);
+        tau_est = -pf(1) / (2*pi);                 % секунды
+        infoLines{p} = sprintf('%s:  dφ/df = %.4g рад/Гц  →  τ ≈ %+.3f мкс', ...
+                               legTxt{p}, pf(1), tau_est * 1e6);
+    else
+        infoLines{p} = legTxt{p};
+    end
+end
+
+xlabel(fLabel);
+if PHASE_SHOW_UNWRAP
+    ylabel('Разность фаз (unwrap), рад');
+else
+    ylabel('Разность фаз, рад');
+end
+title(sprintf(['Разность фаз по частоте (кросс-спектр), ', ...
+               'окно %d отсч. (%.3g мс)'], dLen, 1e3 * dLen / FS));
+legend(legTxt, 'Location', 'eastoutside');
+
+% ---- текстовые метки со значениями прямо на графике ----
+xL = xlim; yL = ylim;
+for p = 1:nPairs
+    text(xL(1) + 0.02*(xL(2) - xL(1)), ...
+         yL(2) - p*0.06*(yL(2) - yL(1)), ...
+         infoLines{p}, 'Color', clr(p,:), ...
+         'FontSize', 9, 'FontWeight', 'bold', ...
+         'Interpreter', 'none');
+    fprintf('  %s\n', infoLines{p});
+end
+
+if SAVE_PNG
+    print(gcf, 'phase_spectrum_4ch.png', '-dpng', '-r150');
 end
 
 %% ======================= ЛОКАЛЬНЫЕ ФУНКЦИИ ===========================
