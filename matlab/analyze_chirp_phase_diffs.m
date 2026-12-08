@@ -90,8 +90,9 @@ if isempty(files)
     error('В папке %s нет файлов по маске %s.', DataDir, FileMask);
 end
 fprintf('Найдено файлов: %d в %s\n', numel(files), DataDir);
-devRecAll = nan(1, numel(files));   % девиация по записи (авто по fc)
-recUsAll  = nan(1, numel(files));   % длина записи, мкс (fs из заголовка)
+devRecAll  = nan(1, numel(files));  % девиация по записи (авто по fc)
+recUsAll   = nan(1, numel(files));  % длина записи, мкс (fs из заголовка)
+fsMHzAll   = nan(1, numel(files));  % fs из заголовка, МГц
 
 %% --- проход по файлам --------------------------------------------------------
 R = struct('file', {}, 'fcMHz', {}, 'fdMHz', {}, 'type', {}, 'snrDb', {}, ...
@@ -125,6 +126,7 @@ for i = 1:numel(files)
     end
     devRecAll(i) = devRec;
     recUsAll(i)  = size(iq, 2) / hdr.fs * 1e6;
+    fsMHzAll(i)  = hdr.fs / 1e6;
 
     est = estimate_chirp_phase(iq, hdr.fs, 'SNRMin', SNRMin, 'NSeg', 8, ...
                                'DevMHz', devRec);
@@ -235,6 +237,36 @@ fprintf(['Полоса записи — длиннейший кусок греб
          'перекрытие %.0f%%; какой кусок полосы попал в запись, зависит ', ...
          'от положения сброса (захват с пилой не синхронизирован).\n'], ...
         inSweep, nSweep, medUs, RampMs * 1e3, 100 * medUs / (RampMs * 1e3));
+
+%% --- предупреждения: Найквист и узкая полоса ---------------------------------
+nNyq = 0; filesNyq = '';
+nNarrow = 0; filesNarrow = '';
+for i = 1:nFiles
+    if ~strcmp(R(i).type, 'chirp') || ~isfinite(devRecAll(i)), continue; end
+    if isfinite(R(i).fdMHz) && isfinite(fsMHzAll(i)) ...
+            && abs(R(i).fdMHz) + devRecAll(i)/2 > fsMHzAll(i)/2
+        nNyq = nNyq + 1;
+        if nNyq <= 3, filesNyq = [filesNyq ' ' R(i).file]; end %#ok<AGROW>
+    end
+    bwRec = R(i).bandMaxMHz - R(i).bandMinMHz;
+    if isfinite(bwRec) && bwRec > 0 && bwRec < 0.5 * devRecAll(i)
+        nNarrow = nNarrow + 1;
+        if nNarrow <= 3, filesNarrow = [filesNarrow ' ' R(i).file]; end %#ok<AGROW>
+    end
+end
+if nNyq > 0
+    fsMed = median(fsMHzAll(isfinite(fsMHzAll)));
+    devMed = median(devRecAll(isfinite(devRecAll)));
+    fprintf(['ПРЕДУПРЕЖДЕНИЕ (Найквист): %d записей — полоса пилы |fd|+dev/2 шире fs/2 ', ...
+             '(%s ...): часть энергии зеркалится, скорость перестройки на них недостоверна. ', ...
+             'Ограничьте |fd| <= fs/2 - dev/2 = %.1f МГц (fs=%g, dev=%g).\n'], ...
+            nNyq, filesNyq, fsMed/2 - devMed/2, fsMed, devMed);
+end
+if nNarrow > 0
+    fprintf(['ПРЕДУПРЕЖДЕНИЕ (узкая полоса): %d записей — полоса меньше половины девиации ', ...
+             '(%s ...): похоже, ЧМ-пила не включена; наклон и скорость к ним неприменимы, ', ...
+             'офсет C использовать можно.\n'], nNarrow, filesNarrow);
+end
 if ~isempty(wMed)
     fprintf('Медианная ширина полосы записи: %.2f МГц (максимум %.2f).\n', ...
             median(wMed), max(wMed));
@@ -340,7 +372,8 @@ end
 if SaveMat
     matFile = fullfile(DataDir, 'phase_diff_results_chirp.mat');
     save(matFile, 'R', 'G', 'fcList', 'nChMax', 'DataDir', 'SNRMin', ...
-         'StdMax', 'DevMHz', 'RampMs', 'nomRate', 'devRecAll', 'recUsAll');
+         'StdMax', 'DevMHz', 'RampMs', 'nomRate', 'devRecAll', 'recUsAll', ...
+         'fsMHzAll');
     fprintf('MAT сохранён: %s\n', matFile);
 end
 
