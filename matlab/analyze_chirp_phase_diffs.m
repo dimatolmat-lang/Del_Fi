@@ -2,8 +2,9 @@
 %
 % Скрипт для НОВОГО сигнала: ЛЧМ, формируемая штатными средствами прибора
 % (ЧМ пилообразным напряжением Pos Ramp), период пилы 0,16 мс, девиация
-% 19 МГц при fc >= 1000 МГц и 9,5 МГц при fc < 1000 МГц (выбирается по fc
-% автоматически). Частота дискретизации — из заголовка записи (серии 0712:
+% 19 или 9,5 МГц: авто-выбор по fc (порог 1000), затем уточнение по
+% измеренной скорости rate*0,16 мс (сеанс 071226: на fc=980 фактическая
+% девиация 19 МГц). Частота дискретизации — из заголовка записи (серии 0712:
 % 50 МГц, 8192 отсчёта = 163,84 мкс > период пилы — сброс в каждой записи).
 % Имена файлов — нейминг v3: data_<DDMMHH>_<f>_<fd>.bin,
 % fd может быть отрицательным и ДРОБНЫМ (десятичный разделитель —
@@ -46,7 +47,7 @@ function [R, G] = analyze_chirp_phase_diffs(overrides)
 if nargin < 1, overrides = struct(); end
 
 %% ------------------------- НАСТРОЙКИ -----------------------------------
-DataDir    = '071226'; % папка с файлами data_<time>_<f>_<fd>.bin
+DataDir    = 'testdata_chirp'; % папка с файлами data_<time>_<f>_<fd>.bin
 FileMask   = 'data_*_*.bin';   % маска файлов анализа
 SNRMin     = 20;               % мин. SNR полосы на бин, дБ
 StdMax     = 1.0;              % макс. СКО фазы по сегментам, град (брак)
@@ -124,12 +125,35 @@ for i = 1:numel(files)
     if devIsAuto
         if fcMHz >= 1000, devRec = 19; else, devRec = 9.5; end
     end
-    devRecAll(i) = devRec;
+    devRecAll(i) = devRec;   % первоначальное предположение (по fc)
     recUsAll(i)  = size(iq, 2) / hdr.fs * 1e6;
     fsMHzAll(i)  = hdr.fs / 1e6;
 
+    % порог детекции сброса — по меньшему номиналу: ловит скачки и 9,5, и 19 МГц
+    devThr = devRec;
+    if devIsAuto, devThr = 9.5; end
     est = estimate_chirp_phase(iq, hdr.fs, 'SNRMin', SNRMin, 'NSeg', 8, ...
-                               'DevMHz', devRec);
+                               'DevMHz', devThr);
+
+    % фактическая девиация — по измеренной скорости (не зависит от порога по fc):
+    % сеанс 071226 показал, что на fc=980 правило "fc<1000 -> 9,5" не выполнялось
+    if ~strcmp(est.signalType, 'tone') && isfinite(est.rateMHzPerMs) ...
+            && abs(est.rateMHzPerMs) > 1
+        devMeas = abs(est.rateMHzPerMs) * RampMs;   % МГц за период пилы
+        devNoms = [19, 9.5];
+        [~, ix] = min(abs(devNoms - devMeas));
+        if abs(devNoms(ix) - devMeas) / devNoms(ix) < 0.2
+            devRec = devNoms(ix);                   % совпало с номиналом
+        else
+            devRec = devRecAll(i);  % скорость не совпала ни с одним номиналом:
+        end                         % оставить по fc, сверка пометит запись
+        if abs(devRec - devRecAll(i)) > 0.25
+            fprintf(['  %s: фактическая девиация %.1f МГц (авто по fc ожидало ', ...
+                     '%.1f) -- использую фактическую для сверок\n'], ...
+                    fname, devRec, devRecAll(i));
+        end
+        devRecAll(i) = devRec;
+    end
     if strcmp(est.signalType, 'tone')
         % старый тональный файл в ЛЧМ-папке: посчитать тон для совместимости
         estT = estimate_tone_phase(iq, hdr.fs, 'FreqHint', [], 'SNRMin', SNRMin);
@@ -206,13 +230,18 @@ CHn = arrayfun(@(k) sprintf('ch%d', k-1), 2:nChMax, 'UniformOutput', false);
 %% --- сверки с номиналами ------------------------------------------------------
 fprintf('\n=== Сверки ===\n');
 okRate = 0; nRate = 0; inSweep = 0; nSweep = 0; wMed = [];
+nDev19 = 0; nDev95 = 0; devUnknown = '';
+n19r = 19 / RampMs; n95r = 9.5 / RampMs;
 for i = 1:nFiles
-    if strcmp(R(i).type, 'chirp') && isfinite(R(i).rateMHzPerMs) ...
-            && isfinite(devRecAll(i))
+    if strcmp(R(i).type, 'chirp') && isfinite(R(i).rateMHzPerMs)
         nRate = nRate + 1;
-        nomRateRec = devRecAll(i) / RampMs;    % номинал записи, МГц/мс
-        if abs(abs(R(i).rateMHzPerMs) - nomRateRec) / nomRateRec < 0.15
-            okRate = okRate + 1;
+        rMeas = abs(R(i).rateMHzPerMs);
+        if abs(rMeas - n19r) / n19r < 0.15
+            okRate = okRate + 1; nDev19 = nDev19 + 1;
+        elseif abs(rMeas - n95r) / n95r < 0.15
+            okRate = okRate + 1; nDev95 = nDev95 + 1;
+        else
+            devUnknown = [devUnknown ' ' R(i).file]; %#ok<AGROW>
         end
     end
     if strcmp(R(i).type, 'chirp') && isfinite(R(i).bandMinMHz) ...
@@ -227,9 +256,10 @@ for i = 1:nFiles
         end
     end
 end
-fprintf(['Скорость перестройки: %d из %d записей в ±15%% от номинала ', ...
-         '(девиация по fc: 19 МГц/160 мкс = 118,75; 9,5 МГц/160 мкс = 59,4).\n'], ...
-        okRate, nRate);
+if isempty(devUnknown), tail = ''; else, tail = sprintf(', не совпали:%s', devUnknown); end
+fprintf(['Скорость перестройки: %d из %d записей в ±15%% от номинала. ', ...
+         'Фактическая девиация по измеренной скорости: 19 МГц -- %d записей, ', ...
+         '9,5 МГц -- %d записей%s.\n'], okRate, nRate, nDev19, nDev95, tail);
 medUs = median(recUsAll(isfinite(recUsAll)));
 fprintf(['Полоса записи — длиннейший кусок гребня между сбросами пилы — ', ...
          'внутри [fd−dev/2−2, fd+dev/2+2] МГц: %d из %d. Медианная длина ', ...
