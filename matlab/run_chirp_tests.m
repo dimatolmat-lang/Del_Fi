@@ -4,7 +4,8 @@ function run_chirp_tests()
 %   RUN_CHIRP_TESTS   (запуск из папки matlab)
 %
 %   1) точность C_k и τ_k на хороших записях — в том числе дробный
-%      (12_5) и отрицательный (-10, -3_5) fd, запись со сбросом пилы;
+%      (12_5) и отрицательный (-10, -3_5) fd, записи со сбросом пилы и
+%      укороченную (4096 отсчётов, короче периода пилы — без сброса);
 %   2) брак: запись с низким SNR и запись с плавающей фазой детектируются;
 %   3) LTI-агрегация: офсет C стабилен по записям одной fc, разброс
 %      сопоставим с шумом измерения;
@@ -53,18 +54,20 @@ function run_chirp_tests()
             nFail = chk(abs(dT) < tolTau, sprintf('%s ch%d: τ=%+7.3f нс, истина %+5.1f, откл %.4f', ...
                 truth(j).file, k-1, R(r).tauNs(k), tT(k), dT), nFail);
         end
-        % сброс пилы: детектируется в записи с t0=100 мкс и только в ней
-        if strcmp(truth(j).kind, 'reset')
+        % сброс пилы: полные записи (163,84 мкс) перекрывают период 160 мкс
+        % — сброс обязателен; укороченная ('short') запись — без сброса
+        if truth(j).expectReset
             nFail = chk(R(r).hasReset, sprintf('%s: сброс пилы детектирован', ...
                 truth(j).file), nFail);
         else
-            nFail = chk(~R(r).hasReset, sprintf('%s: сброса пилы нет', ...
+            nFail = chk(~R(r).hasReset, sprintf('%s: сброса нет (запись короче пилы)', ...
                 truth(j).file), nFail);
         end
-        % скорость перестройки
-        nFail = chk(abs(abs(R(r).rateMHzPerMs) - 125) / 125 < 0.15, ...
-            sprintf('%s: скорость %.0f МГц/мс (номинал 125)', ...
-            truth(j).file, R(r).rateMHzPerMs), nFail);
+        % скорость перестройки: номинал по девиации записи (19/9,5 МГц)
+        nomRate = truth(j).nomRateMHzPerMs;
+        nFail = chk(abs(abs(R(r).rateMHzPerMs) - nomRate) / nomRate < 0.15, ...
+            sprintf('%s: скорость %.1f МГц/мс (номинал %.1f)', ...
+            truth(j).file, R(r).rateMHzPerMs, nomRate), nFail);
     end
 
     %% --- LTI-агрегация и коррелятор -----------------------------------------
@@ -91,7 +94,7 @@ function run_chirp_tests()
     truthD = make_chirp_testdata(tdD, 'Set', 'delay', 'Seed', 3);
     R2 = analyze_chirp_phase_diffs(struct('DataDir', tdD, 'MakeFigures', false));
     for j = 1:numel(truthD)
-        if ~any(strcmp(truthD(j).kind, {'normal', 'reset'})), continue; end
+        if ~any(strcmp(truthD(j).kind, {'normal', 'reset', 'short'})), continue; end
         r = find(strcmp({R2.file}, truthD(j).file), 1);
         if isempty(r), continue; end
         for k = 2:4

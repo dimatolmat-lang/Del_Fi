@@ -1,13 +1,16 @@
 %% ANALYZE_CHIRP_PHASE_DIFFS  Анализ разности фаз каналов по ЛЧМ-записям.
 %
 % Скрипт для НОВОГО сигнала: ЛЧМ, формируемая штатными средствами прибора
-% (ЧМ пилообразным напряжением Pos Ramp), девиация 20 МГц, период пилы
-% 0,16 мс. Имена файлов — нейминг v3: data_<DDMMHH>_<f>_<fd>.bin,
+% (ЧМ пилообразным напряжением Pos Ramp), период пилы 0,16 мс, девиация
+% 19 МГц при fc >= 1000 МГц и 9,5 МГц при fc < 1000 МГц (выбирается по fc
+% автоматически). Частота дискретизации — из заголовка записи (серии 0712:
+% 50 МГц, 8192 отсчёта = 163,84 мкс > период пилы — сброс в каждой записи).
+% Имена файлов — нейминг v3: data_<DDMMHH>_<f>_<fd>.bin,
 % fd может быть отрицательным и ДРОБНЫМ (десятичный разделитель —
 % подчёркивание: 12_5 = +12,5 МГц, -3_5 = −3,5 МГц).
 %
 % МЕТОД (против тонального analyze_phase_diffs): ЛЧМ занимает сразу всю
-% полосу ±10 МГц, поэтому фаза кросс-спектра пары каналов
+% полосу девиации (±9,5 МГц при 19 МГц), поэтому фаза кросс-спектра пары каналов
 %   Δφ_k(f) = arg[X_k(f)·conj(X_0(f))] = C_k − 0.36·f[МГц]·τ_k[нс]
 % измеряется ОДНОЙ записью по всей полосе: пересечение прямой с f=0 —
 % офсет C_k на несущей fc, наклон — задержка τ_k. Тон давал одну точку
@@ -47,7 +50,8 @@ DataDir    = '071226'; % папка с файлами data_<time>_<f>_<fd>.bin
 FileMask   = 'data_*_*.bin';   % маска файлов анализа
 SNRMin     = 20;               % мин. SNR полосы на бин, дБ
 StdMax     = 1.0;              % макс. СКО фазы по сегментам, град (брак)
-DevMHz     = 20;               % номинальная девиация пилы, МГц
+DevMHz     = [];               % номинал девиации, МГц: [] = авто по fc
+                             % (19 при fc >= 1000, иначе 9,5); можно задать числом
 RampMs     = 0.16;             % номинальный период пилы, мс
 MakeFigures= true;             % false -> расчёт без графиков (headless)
 SaveCsv    = true;
@@ -61,7 +65,9 @@ for iv = 1:numel(ovFields)
     end
 end
 %% ------------------------------------------------------------------------
-nomRate = DevMHz / RampMs;     % номинальная скорость, МГц/мс
+devIsAuto = isempty(DevMHz);   % авто: девиация по fc (19/9,5 МГц)
+nomRate = NaN;                 % номинальная скорость (только при явном DevMHz)
+if ~devIsAuto, nomRate = DevMHz / RampMs; end
 
 thisDir = fileparts(mfilename('fullpath'));
 if isempty(thisDir), thisDir = pwd; end
@@ -84,6 +90,8 @@ if isempty(files)
     error('В папке %s нет файлов по маске %s.', DataDir, FileMask);
 end
 fprintf('Найдено файлов: %d в %s\n', numel(files), DataDir);
+devRecAll = nan(1, numel(files));   % девиация по записи (авто по fc)
+recUsAll  = nan(1, numel(files));   % длина записи, мкс (fs из заголовка)
 
 %% --- проход по файлам --------------------------------------------------------
 R = struct('file', {}, 'fcMHz', {}, 'fdMHz', {}, 'type', {}, 'snrDb', {}, ...
@@ -110,8 +118,16 @@ for i = 1:numel(files)
                 i, numel(files), fname, fcMHz);
     end
 
+    % номинал девиации записи: авто по fc (19/9,5 МГц) или явный
+    devRec = DevMHz;
+    if devIsAuto
+        if fcMHz >= 1000, devRec = 19; else, devRec = 9.5; end
+    end
+    devRecAll(i) = devRec;
+    recUsAll(i)  = size(iq, 2) / hdr.fs * 1e6;
+
     est = estimate_chirp_phase(iq, hdr.fs, 'SNRMin', SNRMin, 'NSeg', 8, ...
-                               'DevMHz', DevMHz);
+                               'DevMHz', devRec);
     if strcmp(est.signalType, 'tone')
         % старый тональный файл в ЛЧМ-папке: посчитать тон для совместимости
         estT = estimate_tone_phase(iq, hdr.fs, 'FreqHint', [], 'SNRMin', SNRMin);
@@ -160,9 +176,10 @@ for i = 1:numel(files)
         'corrTauNs', est.corrTauNs, 'nCh', nCh, ...
         'curveF', est.curveF, 'curvePhi', est.curvePhi);
 
-    fprintf(['[%2d/%2d] %s: fc=%g, fd=%+g МГц, полоса %+g…%+g МГц, ' ...
-             'SNR=%.1f дБ, dV/dt=%.0f МГц/мс%s\n'], i, numel(files), fname, ...
-            fcMHz, fdMHz, est.bandMinMHz, est.bandMaxMHz, est.snrDb, ...
+    fprintf(['[%2d/%2d] %s: fc=%g, fd=%+g МГц, fs=%g МГц (заголовок), ' ...
+             'полоса %+g…%+g МГц, SNR=%.1f дБ, dV/dt=%.0f МГц/мс%s\n'], ...
+            i, numel(files), fname, fcMHz, fdMHz, hdr.fs/1e6, ...
+            est.bandMinMHz, est.bandMaxMHz, est.snrDb, ...
             est.rateMHzPerMs, extra);
     for k = 2:nCh
         brak = '';
@@ -188,32 +205,36 @@ CHn = arrayfun(@(k) sprintf('ch%d', k-1), 2:nChMax, 'UniformOutput', false);
 fprintf('\n=== Сверки ===\n');
 okRate = 0; nRate = 0; inSweep = 0; nSweep = 0; wMed = [];
 for i = 1:nFiles
-    if strcmp(R(i).type, 'chirp') && isfinite(R(i).rateMHzPerMs)
+    if strcmp(R(i).type, 'chirp') && isfinite(R(i).rateMHzPerMs) ...
+            && isfinite(devRecAll(i))
         nRate = nRate + 1;
-        if abs(abs(R(i).rateMHzPerMs) - nomRate) / nomRate < 0.15
+        nomRateRec = devRecAll(i) / RampMs;    % номинал записи, МГц/мс
+        if abs(abs(R(i).rateMHzPerMs) - nomRateRec) / nomRateRec < 0.15
             okRate = okRate + 1;
         end
     end
     if strcmp(R(i).type, 'chirp') && isfinite(R(i).bandMinMHz) ...
-            && isfinite(R(i).fdMHz)
+            && isfinite(R(i).fdMHz) && isfinite(devRecAll(i))
         nSweep = nSweep + 1;
         bw = R(i).bandMaxMHz - R(i).bandMinMHz;
         if isfinite(bw), wMed(end+1) = bw; end, %#ok<AGROW>
-        lo = R(i).fdMHz - DevMHz/2 - 2;
-        hi = R(i).fdMHz + DevMHz/2 + 2;
+        lo = R(i).fdMHz - devRecAll(i)/2 - 2;
+        hi = R(i).fdMHz + devRecAll(i)/2 + 2;
         if R(i).bandMinMHz >= lo && R(i).bandMaxMHz <= hi
             inSweep = inSweep + 1;
         end
     end
 end
-fprintf('Скорость перестройки: %d из %d записей в ±15%% от номинала %.0f МГц/мс.\n', ...
-        okRate, nRate, nomRate);
-fprintf(['Полоса записи лежит внутри номинальной девиации [fd−%.0f, fd+%.0f] МГц: ', ...
-         '%d из %d. Центр полосы от fd не ждите: запись длинной %.0f мкс ', ...
-         'ловит %.0f%% периода пилы %.0f мкс, и какая именно часть полосы ', ...
-         'попала в запись, зависит от выравнивания захвата.\n'], ...
-        DevMHz/2, DevMHz/2, inSweep, nSweep, ...
-        8192 / (100e6) * 1e6, 100 * 81.92 / (RampMs * 1e3), RampMs * 1e3);
+fprintf(['Скорость перестройки: %d из %d записей в ±15%% от номинала ', ...
+         '(девиация по fc: 19 МГц/160 мкс = 118,75; 9,5 МГц/160 мкс = 59,4).\n'], ...
+        okRate, nRate);
+medUs = median(recUsAll(isfinite(recUsAll)));
+fprintf(['Полоса записи — длиннейший кусок гребня между сбросами пилы — ', ...
+         'внутри [fd−dev/2−2, fd+dev/2+2] МГц: %d из %d. Медианная длина ', ...
+         'записи %.1f мкс (fs из заголовка) при периоде пилы %.0f мкс: ', ...
+         'перекрытие %.0f%%; какой кусок полосы попал в запись, зависит ', ...
+         'от положения сброса (захват с пилой не синхронизирован).\n'], ...
+        inSweep, nSweep, medUs, RampMs * 1e3, 100 * medUs / (RampMs * 1e3));
 if ~isempty(wMed)
     fprintf('Медианная ширина полосы записи: %.2f МГц (максимум %.2f).\n', ...
             median(wMed), max(wMed));
@@ -319,7 +340,7 @@ end
 if SaveMat
     matFile = fullfile(DataDir, 'phase_diff_results_chirp.mat');
     save(matFile, 'R', 'G', 'fcList', 'nChMax', 'DataDir', 'SNRMin', ...
-         'StdMax', 'DevMHz', 'RampMs', 'nomRate');
+         'StdMax', 'DevMHz', 'RampMs', 'nomRate', 'devRecAll', 'recUsAll');
     fprintf('MAT сохранён: %s\n', matFile);
 end
 

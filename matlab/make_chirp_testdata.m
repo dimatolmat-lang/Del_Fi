@@ -5,12 +5,14 @@ function truth = make_chirp_testdata(outDir, varargin)
 %   TRUTH = MAKE_CHIRP_TESTDATA('testdata_chirp', 'Set', 'offset', 'Seed', 7)
 %
 %   Генерирует файлы data_<DDMMHH>_<f>_<fd>.bin формата PLNGIQ v1 с ЛЧМ:
-%   ЧМ пилообразным напряжением (Pos Ramp), девиация 20 МГц, период пилы
-%   0,16 мс; мгновенная частота fc + fd + [−10…+10] МГц. fs = 100 МГц,
-%   8192 отсчёта (81,92 мкс — меньше периода пилы, поэтому сброс пилы
-%   попадает в запись или нет в зависимости от выравнивания захвата,
-%   что эмулируется смещением t0). Имена — нейминг v3: дробный fd через
-%   подчёркивание (12_5 = +12,5 МГц; -3_5 = −3,5 МГц).
+%   ЧМ пилообразным напряжением (Pos Ramp), период пилы 0,16 мс, девиация
+%   19 МГц при fc >= 1000 МГц и 9,5 МГц при fc < 1000 МГц (как у прибора).
+%   fs = 50 МГц, 8192 отсчёта = 163,84 мкс — запись длиннее периода пилы,
+%   сброс гарантирован в каждой записи, его позиция задаётся t0 (как у
+%   несинхронизированного захвата). Одна запись укорочена до 4096 отсчётов
+%   (81,92 мкс < периода пилы — сброса нет) для проверки пути без сброса.
+%   Имена — нейминг v3: дробный fd через подчёркивание
+%   (12_5 = +12,5 МГц; -3_5 = −3,5 МГц).
 %
 %   Каналы: x_k(t) = A_k·exp(j·C_k)·s(t − τ_k) + шум_k — линейный тракт
 %   «офсет + задержка» с ИЗВЕСТНЫМИ параметрами (возвращаются в TRUTH):
@@ -23,15 +25,17 @@ function truth = make_chirp_testdata(outDir, varargin)
 %   запись с плавающей фазой (аналог сбойных несущих 740/920).
 %
 %   Возврат TRUTH — по записи на файл: .file, .fcMHz, .fdMHz, .tauNs
-%   (1×4, нс), .Cdeg (1×4, град), .kind.
+%   (1×4, нс), .Cdeg (1×4, град), .kind, .devMHz (девиация записи),
+%   .nomRateMHzPerMs (номинал скорости), .expectReset (есть ли сброс).
 %
 %   Совместимо с MATLAB и GNU Octave.
 
     %% --- параметры ---------------------------------------------------------
     if nargin < 1 || isempty(outDir), outDir = 'testdata_chirp'; end
-    Set = 'offset'; Seed = 7; SNRGoodDb = 70; SNRLowDb = 5;    % полный SNR; на бин ~15 дБ (полоса ~1/8 полосы Найквиста)
-    Dev = 20e6; T = 0.16e-3;                       % девиация и период пилы
-    fs = 100e6; nS = 8192;                         % как у прибора
+    Set = 'offset'; Seed = 7; SNRGoodDb = 70; SNRLowDb = 5;    % полный SNR; на бин ~35 дБ (полоса ~2/5 полосы Найквиста)
+    T = 0.16e-3;                                   % период пилы
+    fs = 50e6; nS = 8192;                          % как у прибора (серии 0712)
+    devFor = @(fc) 19e6 * (fc >= 1000) + 9.5e6 * (fc < 1000);  % девиация по fc
     for k = 1:2:numel(varargin)
         switch lower(varargin{k})
             case 'set',      Set = varargin{k+1};
@@ -53,7 +57,6 @@ function truth = make_chirp_testdata(outDir, varargin)
 
     if ~exist(outDir, 'dir'), mkdir(outDir); end
     rng_local(Seed);
-    t = (0:nS-1).' / fs;
 
     %% --- сетка записей ------------------------------------------------------
     %  время     fc    fd(токен)  t0, мкс   вид
@@ -62,12 +65,13 @@ function truth = make_chirp_testdata(outDir, varargin)
       '071215', 1000,  '-3_5',    40,       'normal'
       '071220', 1000,  '5',       0,        'normal'
       '071225', 1000,  '12_5',    0,        'normal'
-      '071230', 1000,  '12_5',    100,      'reset'      % сброс пилы внутри (160−81,9)
-      '071235', 1000,  '20',      0,        'normal'
-      '071240',  900,  '5',       20,       'normal'
+      '071230', 1000,  '12_5',    100,      'reset'      % сброс в середине (t=60 мкс)
+      '071235', 1000,  '15',      0,        'normal'
+      '071240',  900,  '5',       20,       'normal'     % fc<1000: девиация 9,5 МГц
       '071245',  900,  '12_5',    20,       'normal'
       '071250', 1000,  '5',       10,       'lowsnr'     % SNR ниже порога
       '071255', 1000,  '5',       30,       'unstable'   % плавает фаза
+      '071257', 1000,  '7_5',     0,        'short'      % 4096 отсчётов: без сброса
       };
     nRec = size(recs, 1);
     truth = struct('file', {}, 'fcMHz', {}, 'fdMHz', {}, ...
@@ -78,14 +82,18 @@ function truth = make_chirp_testdata(outDir, varargin)
         t0 = recs{i, 4} * 1e-6; kind = recs{i, 5};
         fd = str2double(strrep(fdTok, '_', '.'));
         snrDb = SNRLowDb * strcmp(kind, 'lowsnr') + SNRGoodDb * (1 - strcmp(kind, 'lowsnr'));
+        nSRec = nS;
+        if strcmp(kind, 'short'), nSRec = 4096; end   % короче периода пилы
+        t = (0:nSRec-1).' / fs;
+        devRec = devFor(fc);
 
         % общий ЛЧМ-сигнал; задержки каналов — ТОЧНЫЕ круговые (фазовый
         % множитель в частотной области): x_k = s(t − τ_k) без артефактов
         % численного интегрирования фазы, LTI-связь каналов точная
-        s0 = chirp_gen(t, fd * 1e6, t0, Dev, T);   % fd -> Гц
+        s0 = chirp_gen(t, fd * 1e6, t0, devRec, T);   % fd -> Гц
         S0 = fft(s0);
         fNat = [0:floor(nS/2)-1, -floor(nS/2):-1].' * (fs / nS);   % порядок fft
-        iq = zeros(4, nS);
+        iq = zeros(4, nSRec);
         for k = 1:4
             xk = ifft(S0 .* exp(-1i * 2 * pi * fNat * (tauNs(k) * 1e-9))) ...
                  * (A(k) * exp(1i * Cdeg(k) * pi / 180));
@@ -95,13 +103,16 @@ function truth = make_chirp_testdata(outDir, varargin)
                 walk = [0; cumsum(randn(nS-1, 1))] * 0.4;
                 xk = xk .* exp(1i * (drift + walk) * pi / 180);
             end
-            iq(k, :) = xk.' + noise_local(nS, snrDb).';
+            iq(k, :) = xk.' + noise_local(nSRec, snrDb).';
         end
         fname = sprintf('data_%s_%g_%s.bin', tm, fc, fdTok);
         write_iq_capture_local(fullfile(outDir, fname), iq, fc*1e6, fs);
 
+        expectReset = (t0 + nSRec / fs) > T;        % запись перекрывает сброс пилы
         truth(end+1) = struct('file', fname, 'fcMHz', fc, 'fdMHz', fd, ...
-            'tauNs', tauNs, 'Cdeg', Cdeg, 'kind', kind); %#ok<AGROW>
+            'tauNs', tauNs, 'Cdeg', Cdeg, 'kind', kind, ...
+            'devMHz', devRec / 1e6, 'nomRateMHzPerMs', devRec / 1e6 / 0.16, ...
+            'expectReset', expectReset); %#ok<AGROW>
         fprintf('%s: fc=%g, fd=%+g МГц (%s), t0=%.1f мкс\n', ...
                 fname, fc, fd, kind, t0*1e6);
     end
