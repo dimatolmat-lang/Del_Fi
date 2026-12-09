@@ -82,7 +82,7 @@ end
 
 files = dir(fullfile(DataDir, FileMask));
 if ~isempty(files)
-    files = sort({files.name});
+    files = natural_sort_files({files.name});   % хвост _v<N> — по числовому порядку версии
 end
 if isempty(files)
     error('В папке %s нет файлов по маске %s.', DataDir, FileMask);
@@ -115,7 +115,7 @@ nFilesIn = numel(files);
 
 %% --- разбор имён и расчёт ---------------------------------------------------
 nChMax = 0;
-R = struct('file', {}, 'fcMHz', {}, 'fdMHz', {}, 'snrDb', {}, ...
+R = struct('file', {}, 'fcMHz', {}, 'fdMHz', {}, 'version', {}, 'snrDb', {}, ...
            'tone', {}, 'phaseDeg', {}, 'dphiDeg', {}, 'dphiStdDeg', {}, ...
            'dphiMatrix', {}, 'freqUsed', {}, 'nCh', {});
 
@@ -123,7 +123,8 @@ for i = 1:numel(files)
     fname = files{i};
     [p, fext] = fileparts(fname);
     assert(isempty(p)); %#ok<ASRTUC>  % файлы плоские
-    nm = parse_capture_name(fname);   % нейминг v1–v3, дробный fd (12_5)
+    nm = parse_capture_name(fname);   % нейминг v1–v4: дробный fd (12_5), хвост _v<N>
+    ver = nm.version;                 % номер повторной записи (1, если хвоста нет)
     [iq, hdr] = read_iq_capture(fullfile(DataDir, fname));
     if ~nm.ok
         fprintf('[%2d/%2d] %s: имя не разобрано, fc=%g МГц, fd ищу по спектру\n', ...
@@ -149,6 +150,7 @@ for i = 1:numel(files)
     R(i).file = fname;
     R(i).fcMHz = fcMHz;
     R(i).fdMHz = fdMHz;
+    R(i).version = ver;
     R(i).snrDb = est.snrDb;
     R(i).tone = est.toneDetected;
     R(i).phaseDeg = est.phaseDeg;
@@ -468,7 +470,7 @@ outDir = DataDir;
 if SaveCsv
     csvFile = fullfile(outDir, 'phase_diff_results.csv');
     fid = fopen(csvFile, 'w');
-    fprintf(fid, 'file,fc_MHz,fd_MHz,snr_dB,tone_detected');
+    fprintf(fid, 'file,fc_MHz,fd_MHz,version,snr_dB,tone_detected');
     for k = 2:nChMax
         fprintf(fid, ',dphi_ch%d_ch0_deg', k-1);
     end
@@ -477,8 +479,8 @@ if SaveCsv
     end
     fprintf(fid, ',freq_used_MHz\n');
     for i = 1:nFiles
-        fprintf(fid, '%s,%g,%g,%.2f,%d', R(i).file, R(i).fcMHz, ...
-                R(i).fdMHz, R(i).snrDb, R(i).tone);
+        fprintf(fid, '%s,%g,%g,%d,%.2f,%d', R(i).file, R(i).fcMHz, ...
+                R(i).fdMHz, R(i).version, R(i).snrDb, R(i).tone);
         for k = 2:nChMax
             if R(i).tone && numel(R(i).dphiDeg) >= k
                 fprintf(fid, ',%.3f', R(i).dphiDeg(k));

@@ -8,8 +8,8 @@ DISPLAY_LEN   = 8192;
 DISPLAY_START = 1;
 
 
-DataDir     = '071226';
-FileName    = 'data_071226_1000_-12_5.bin';
+DataDir     = '091226';
+FileName    = 'data_091226_600_-17_5_v0.bin';
 % FileName    = FileName + '.bin' ;
 
 SAVE_PNG = false;
