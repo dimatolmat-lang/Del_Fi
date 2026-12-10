@@ -575,26 +575,26 @@ def build_coefficients(csv_paths, out_dir=DEFAULT_COEFF_DIR, ref='auto',
     for i in range(len(fcs)):
         C_out[i], tau_out[i] = rebase_row(C_med[i], tau_med[i])
 
-    cal = dict(
-        version=1,
-        created_utc=time.strftime('%Y-%m-%d %H:%M:%S'),
-        source=[os.path.basename(p) for p in csv_paths],
-        fs_mhz_default=float(fs_mhz),
-        units=dict(fc='МГц', C='град', tau='нс',
-                   model='dphi_k(f) = C_k - 0.36*tau_k*f[МГц], tau>0 = позже'),
-        ref_channel=ref_ch,
-        ref_choice=ref_txt,
-        fc_mhz=[float(f) for f in fcs],
-        n_per_fc=[int(per_fc[fc]['n_ok_all']) for fc in fcs],
-        C_deg=[[float(x) for x in row] for row in C_out],
-        tau_ns=[[float(x) for x in row] for row in tau_out],
-        C_mad_deg=[[float(x) for x in row] for row in C_mad],
-        tau_mad_ns=[[float(x) for x in row] for row in tau_mad],
-        max_fd_mhz=(None if max_fd_mhz is None else float(max_fd_mhz)),
-        mad_max_deg=(None if mad_max_deg is None else float(mad_max_deg)),
-        excluded_fc=[dict(fc_mhz=fc, c_mad_deg=m, spike_deg=s)
+    cal = {
+        'version': 1,
+        'created_utc': time.strftime('%Y-%m-%d %H:%M:%S'),
+        'source': [os.path.basename(p) for p in csv_paths],
+        'fs_mhz_default': float(fs_mhz),
+        'units': {'fc': 'МГц', 'C': 'град', 'tau': 'нс',
+                   'model': 'dphi_k(f) = C_k - 0.36*tau_k*f[МГц], tau>0 = позже'},
+        'ref_channel': ref_ch,
+        'ref_choice': ref_txt,
+        'fc_mhz': [float(f) for f in fcs],
+        'n_per_fc': [int(per_fc[fc]['n_ok_all']) for fc in fcs],
+        'C_deg': [[float(x) for x in row] for row in C_out],
+        'tau_ns': [[float(x) for x in row] for row in tau_out],
+        'C_mad_deg': [[float(x) for x in row] for row in C_mad],
+        'tau_mad_ns': [[float(x) for x in row] for row in tau_mad],
+        'max_fd_mhz': (None if max_fd_mhz is None else float(max_fd_mhz)),
+        'mad_max_deg': (None if mad_max_deg is None else float(mad_max_deg)),
+        'excluded_fc': [{'fc_mhz': fc, 'c_mad_deg': m, 'spike_deg': s}
                      for fc, m, s in excluded],
-    )
+    }
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, CAL_FILENAME)
     with open(path, 'w', encoding='utf-8') as f:
